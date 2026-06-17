@@ -655,6 +655,16 @@ function buildRequestLogs(store, requestId) {
   });
 
   const orderIds = orders.map((o) => o.id);
+  const businessActionTypes = new Set([
+    'create_request',
+    'add_quote',
+    'select_quote',
+    'approve_pass',
+    'approve_reject',
+    'order_created',
+    'receive_goods',
+    'register_exception'
+  ]);
   store.events
     .filter((event) => {
       if (event.targetType === "request" && event.targetId === requestId) return true;
@@ -664,6 +674,7 @@ function buildRequestLogs(store, requestId) {
     .forEach((event) => {
       const decorated = decorateEvent(event, store);
       const normType = normalizeActionType(decorated.actionType, decorated.targetType);
+      if (businessActionTypes.has(normType)) return;
       const key = `${normType}-${new Date(decorated.createdAt).getTime()}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
