@@ -94,6 +94,11 @@ CREATE TABLE operation_events (
   target_type VARCHAR(30) NOT NULL,
   target_id VARCHAR(32) NOT NULL,
   message VARCHAR(240) NOT NULL,
+  operator VARCHAR(60),
+  from_status VARCHAR(30),
+  to_status VARCHAR(30),
+  action_type VARCHAR(40),
+  details JSON,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

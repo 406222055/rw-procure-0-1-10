@@ -158,7 +158,7 @@ function decorateOrder(store, order) {
   };
 }
 
-function decorateEvent(event) {
+function decorateEvent(event, store) {
   const decorated = {
     id: event.id,
     targetType: event.targetType,
@@ -178,31 +178,186 @@ function decorateEvent(event) {
       const operatorMatch = msg.match(/^(.+?)提交采购申请/);
       if (operatorMatch) decorated.operator = operatorMatch[1].trim();
       decorated.toStatus = "quote_pending";
+      if (store) {
+        const request = findRequest(store, event.targetId);
+        if (request) {
+          decorated.details = {
+            itemName: request.itemName,
+            quantity: request.quantity,
+            budget: request.budget
+          };
+        }
+      }
     } else if (msg.includes("提交报价")) {
       decorated.actionType = "add_quote";
       const supplierMatch = msg.match(/^(.+?)为/);
       if (supplierMatch) decorated.operator = supplierMatch[1].trim();
+      if (store) {
+        const quote = store.quotes.find((q) => q.requestId === event.targetId && Math.abs(new Date(q.createdAt) - new Date(event.createdAt)) < 1000);
+        if (quote) {
+          const supplier = supplierById(store, quote.supplierId);
+          decorated.details = {
+            supplierId: quote.supplierId,
+            supplierName: supplier?.name,
+            unitPrice: quote.unitPrice,
+            leadDays: quote.leadDays
+          };
+          decorated.operator = supplier?.name || decorated.operator;
+        }
+      }
     } else if (msg.includes("选定") && msg.includes("报价")) {
       decorated.actionType = "select_quote";
       decorated.toStatus = "pending_approval";
+      if (store) {
+        const request = findRequest(store, event.targetId);
+        if (request && request.selectedQuoteId) {
+          const quote = store.quotes.find((q) => q.id === request.selectedQuoteId);
+          if (quote) {
+            const supplier = supplierById(store, quote.supplierId);
+            decorated.fromStatus = request.status === "pending_approval" ? "quote_pending" : request.status;
+            decorated.details = {
+              supplierId: quote.supplierId,
+              supplierName: supplier?.name,
+              quoteId: quote.id,
+              unitPrice: quote.unitPrice
+            };
+          }
+        }
+      }
     } else if (msg.includes("通过")) {
       decorated.actionType = "approve_pass";
       const roleMatch = msg.match(/^(.+?)通过/);
-      if (roleMatch) decorated.operator = roleMatch[1].trim();
+      if (roleMatch) {
+        const role = roleMatch[1].trim();
+        decorated.operator = role;
+        if (store) {
+          const approval = store.approvals.find((a) => a.requestId === event.targetId && a.role === role && a.decision === "approved");
+          if (approval) {
+            decorated.operator = approval.approver;
+            decorated.details = {
+              role: approval.role,
+              decision: "approved",
+              note: approval.note
+            };
+            const request = findRequest(store, event.targetId);
+            decorated.fromStatus = request ? request.status : "pending_approval";
+            decorated.toStatus = request ? request.status : "pending_approval";
+          }
+        }
+      }
     } else if (msg.includes("驳回")) {
       decorated.actionType = "approve_reject";
       decorated.toStatus = "rejected";
       const roleMatch = msg.match(/^(.+?)驳回/);
-      if (roleMatch) decorated.operator = roleMatch[1].trim();
+      if (roleMatch) {
+        const role = roleMatch[1].trim();
+        decorated.operator = role;
+        if (store) {
+          const approval = store.approvals.find((a) => a.requestId === event.targetId && a.role === role && a.decision === "rejected");
+          if (approval) {
+            decorated.operator = approval.approver;
+            decorated.details = {
+              role: approval.role,
+              decision: "rejected",
+              note: approval.note
+            };
+            decorated.fromStatus = "pending_approval";
+          }
+        }
+      }
     } else if (msg.includes("已生成") || msg.includes("生成采购单")) {
       decorated.actionType = "create_order";
       decorated.toStatus = "ordered";
+      if (store) {
+        const order = findOrder(store, event.targetId);
+        if (order) {
+          decorated.details = {
+            orderNo: order.orderNo,
+            quantity: order.quantity,
+            totalAmount: order.totalAmount
+          };
+        }
+      }
+    } else if (msg.includes("关联采购单收货")) {
+      decorated.actionType = "order_received";
+      if (store) {
+        const request = findRequest(store, event.targetId);
+        if (request) {
+          const order = request.orderId ? findOrder(store, request.orderId) : null;
+          if (order) {
+            const receipt = store.receipts
+              .filter((r) => r.orderId === order.id)
+              .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+            if (receipt) {
+              decorated.operator = receipt.inspector;
+              decorated.fromStatus = order.status;
+              decorated.toStatus = order.status;
+              decorated.details = {
+                orderId: order.id,
+                orderNo: order.orderNo,
+                receivedQuantity: receipt.quantity,
+                totalReceived: order.receivedQuantity,
+                totalQuantity: order.quantity,
+                note: receipt.note
+              };
+            }
+          }
+        }
+      }
     } else if (msg.includes("收货")) {
       decorated.actionType = "receive_goods";
       const qtyMatch = msg.match(/收货\s*(\d+)\s*件/);
       if (qtyMatch) {
+        const qty = Number(qtyMatch[1]);
         decorated.details = decorated.details || {};
-        decorated.details.receivedQuantity = Number(qtyMatch[1]);
+        decorated.details.receivedQuantity = qty;
+      }
+      if (store) {
+        const order = findOrder(store, event.targetId);
+        if (order) {
+          const receipt = store.receipts
+            .filter((r) => r.orderId === order.id)
+            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+          if (receipt) {
+            decorated.operator = receipt.inspector;
+            decorated.fromStatus = order.receivedQuantity === order.quantity
+              ? (order.receivedQuantity - receipt.quantity === 0 ? "ordered" : "partially_received")
+              : "ordered";
+            decorated.toStatus = order.status;
+            decorated.details = {
+              receivedQuantity: receipt.quantity,
+              totalReceived: order.receivedQuantity,
+              totalQuantity: order.quantity,
+              note: receipt.note
+            };
+          }
+        }
+      }
+    } else if (msg.includes("关联采购单登记异常")) {
+      decorated.actionType = "order_exception";
+      decorated.toStatus = "exception";
+      if (store) {
+        const request = findRequest(store, event.targetId);
+        if (request) {
+          const order = request.orderId ? findOrder(store, request.orderId) : null;
+          if (order) {
+            const exception = store.exceptions
+              .filter((e) => e.orderId === order.id)
+              .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+            if (exception) {
+              decorated.operator = exception.owner;
+              decorated.fromStatus = order.status;
+              decorated.toStatus = "exception";
+              decorated.details = {
+                orderId: order.id,
+                orderNo: order.orderNo,
+                exceptionType: exception.type,
+                description: exception.description,
+                owner: exception.owner
+              };
+            }
+          }
+        }
       }
     } else if (msg.includes("异常")) {
       decorated.actionType = "register_exception";
@@ -212,29 +367,234 @@ function decorateEvent(event) {
         decorated.details = decorated.details || {};
         decorated.details.exceptionType = typeMatch[1].trim();
       }
+      if (store) {
+        const order = findOrder(store, event.targetId);
+        if (order) {
+          const exception = store.exceptions
+            .filter((e) => e.orderId === order.id)
+            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+          if (exception) {
+            decorated.operator = exception.owner;
+            decorated.fromStatus = order.status;
+            decorated.toStatus = "exception";
+            decorated.details = {
+              exceptionType: exception.type,
+              description: exception.description,
+              owner: exception.owner
+            };
+          }
+        }
+      }
     }
   }
   return decorated;
 }
 
+function buildLogFromApproval(approval, request) {
+  const decisionText = approval.decision === "approved" ? "通过" : "驳回";
+  return {
+    id: `log-approval-${approval.id}`,
+    targetType: "request",
+    targetId: approval.requestId,
+    message: `${approval.role} ${decisionText} ${request.requestNo}`,
+    operator: approval.approver,
+    fromStatus: "pending_approval",
+    toStatus: approval.decision === "rejected" ? "rejected" : "pending_approval",
+    actionType: approval.decision === "approved" ? "approve_pass" : "approve_reject",
+    details: {
+      role: approval.role,
+      decision: approval.decision,
+      note: approval.note
+    },
+    createdAt: approval.createdAt
+  };
+}
+
+function buildLogFromReceipt(receipt, order, request) {
+  const newStatus = order.receivedQuantity === order.quantity ? "received" : "partially_received";
+  return {
+    id: `log-receipt-${receipt.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `${order.orderNo} 收货 ${receipt.quantity} 件`,
+    operator: receipt.inspector,
+    fromStatus: order.receivedQuantity - receipt.quantity === 0 ? "ordered" : "partially_received",
+    toStatus: newStatus,
+    actionType: "receive_goods",
+    details: {
+      orderId: order.id,
+      orderNo: order.orderNo,
+      receivedQuantity: receipt.quantity,
+      totalReceived: order.receivedQuantity,
+      totalQuantity: order.quantity,
+      note: receipt.note
+    },
+    createdAt: receipt.createdAt
+  };
+}
+
+function buildLogFromException(exception, order, request) {
+  return {
+    id: `log-exception-${exception.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `${order.orderNo} 登记异常：${exception.type}`,
+    operator: exception.owner,
+    fromStatus: order.status,
+    toStatus: "exception",
+    actionType: "register_exception",
+    details: {
+      orderId: order.id,
+      orderNo: order.orderNo,
+      exceptionType: exception.type,
+      description: exception.description,
+      owner: exception.owner
+    },
+    createdAt: exception.createdAt
+  };
+}
+
+function buildLogFromQuote(quote, request, store) {
+  const supplier = supplierById(store, quote.supplierId);
+  return {
+    id: `log-quote-${quote.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `${supplier?.name || "供应商"} 为 ${request.requestNo} 提交报价`,
+    operator: supplier?.name || null,
+    fromStatus: "quote_pending",
+    toStatus: "quote_pending",
+    actionType: "add_quote",
+    details: {
+      supplierId: quote.supplierId,
+      supplierName: supplier?.name,
+      unitPrice: quote.unitPrice,
+      leadDays: quote.leadDays
+    },
+    createdAt: quote.createdAt
+  };
+}
+
+function buildLogFromRequestCreate(request) {
+  return {
+    id: `log-request-${request.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `${request.requester} 提交采购申请 ${request.requestNo}`,
+    operator: request.requester,
+    fromStatus: null,
+    toStatus: "quote_pending",
+    actionType: "create_request",
+    details: {
+      itemName: request.itemName,
+      quantity: request.quantity,
+      budget: request.budget
+    },
+    createdAt: request.createdAt
+  };
+}
+
+function buildLogFromOrderCreate(order, request) {
+  return {
+    id: `log-order-${order.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `采购申请 ${request.requestNo} 已生成采购单 ${order.orderNo}`,
+    operator: null,
+    fromStatus: "pending_approval",
+    toStatus: "ordered",
+    actionType: "order_created",
+    details: {
+      orderId: order.id,
+      orderNo: order.orderNo,
+      quantity: order.quantity,
+      totalAmount: order.totalAmount
+    },
+    createdAt: order.createdAt
+  };
+}
+
+function buildLogFromSelectQuote(request, store) {
+  const quote = store.quotes.find((q) => q.id === request.selectedQuoteId);
+  if (!quote) return null;
+  const supplier = supplierById(store, quote.supplierId);
+  return {
+    id: `log-select-quote-${request.id}`,
+    targetType: "request",
+    targetId: request.id,
+    message: `${request.requestNo} 选定 ${supplier?.name || "供应商"} 报价，进入审批`,
+    operator: null,
+    fromStatus: "quote_pending",
+    toStatus: "pending_approval",
+    actionType: "select_quote",
+    details: {
+      supplierId: quote.supplierId,
+      supplierName: supplier?.name,
+      quoteId: quote.id,
+      unitPrice: quote.unitPrice
+    },
+    createdAt: request.updatedAt
+  };
+}
+
 function buildRequestLogs(store, requestId) {
   const request = findRequest(store, requestId);
   if (!request) return [];
-  const orderIds = request.orderId ? [request.orderId] : [];
-  store.orders.forEach((order) => {
-    if (order.requestId === requestId && !orderIds.includes(order.id)) {
-      orderIds.push(order.id);
-    }
+
+  const allLogs = [];
+  const seenKeys = new Set();
+
+  function addLog(log) {
+    if (!log) return;
+    const key = `${log.actionType}-${new Date(log.createdAt).getTime()}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    allLogs.push(log);
+  }
+
+  addLog(buildLogFromRequestCreate(request));
+
+  store.quotes
+    .filter((q) => q.requestId === requestId)
+    .forEach((quote) => addLog(buildLogFromQuote(quote, request, store)));
+
+  if (request.selectedQuoteId) {
+    addLog(buildLogFromSelectQuote(request, store));
+  }
+
+  store.approvals
+    .filter((a) => a.requestId === requestId)
+    .forEach((approval) => addLog(buildLogFromApproval(approval, request)));
+
+  const orders = store.orders.filter((o) => o.requestId === requestId);
+  orders.forEach((order) => {
+    addLog(buildLogFromOrderCreate(order, request));
+    store.receipts
+      .filter((r) => r.orderId === order.id)
+      .forEach((receipt) => addLog(buildLogFromReceipt(receipt, order, request)));
+    store.exceptions
+      .filter((e) => e.orderId === order.id)
+      .forEach((exception) => addLog(buildLogFromException(exception, order, request)));
   });
-  const logs = store.events
+
+  const orderIds = orders.map((o) => o.id);
+  store.events
     .filter((event) => {
       if (event.targetType === "request" && event.targetId === requestId) return true;
       if (event.targetType === "order" && orderIds.includes(event.targetId)) return true;
       return false;
     })
-    .map((event) => decorateEvent(event))
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return logs;
+    .forEach((event) => {
+      const decorated = decorateEvent(event, store);
+      const key = `${decorated.actionType}-${new Date(decorated.createdAt).getTime()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        allLogs.push(decorated);
+      }
+    });
+
+  allLogs.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  return allLogs;
 }
 
 function buildStats(store) {
@@ -264,7 +624,7 @@ function bootstrap(store) {
     suppliers: store.suppliers,
     requests: store.requests.map((request) => decorateRequest(store, request)),
     orders: store.orders.map((order) => decorateOrder(store, order)),
-    events: store.events.map((event) => decorateEvent(event)),
+    events: store.events.map((event) => decorateEvent(event, store)),
     stats: buildStats(store),
     statusLabels: STATUS_LABELS
   };
