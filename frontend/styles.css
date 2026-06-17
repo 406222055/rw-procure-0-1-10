@@ -472,3 +472,140 @@ main {
     max-width: none;
   }
 }
+
+.timeline {
+  position: relative;
+  margin: 10px 0 16px;
+  padding-left: 22px;
+}
+
+.timeline::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--line);
+}
+
+.timeline-item {
+  position: relative;
+  margin-bottom: 14px;
+}
+
+.timeline-item.last {
+  margin-bottom: 0;
+}
+
+.timeline-dot {
+  position: absolute;
+  left: -22px;
+  top: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--green);
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 2px var(--line);
+  z-index: 1;
+}
+
+.timeline-content {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 10px 12px;
+}
+
+.timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.timeline-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #e8efea;
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.timeline-operator {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.timeline-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.timeline-message {
+  font-size: 13px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.timeline-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f7faf7;
+  margin-bottom: 8px;
+}
+
+.timeline-status .status-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.timeline-status .status-arrow {
+  color: var(--muted);
+  font-weight: 600;
+  margin: 0 2px;
+}
+
+.timeline-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.timeline-details span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.timeline-details .timeline-note {
+  flex: 1 1 100%;
+  color: var(--text);
+  padding: 6px 8px;
+  background: #fff8ee;
+  border-left: 3px solid var(--amber);
+  border-radius: 0 4px 4px 0;
+}
+
+.timeline-toggle {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.timeline-loading {
+  margin: 10px 0;
+}

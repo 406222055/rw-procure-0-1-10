@@ -1,7 +1,9 @@
 const state = {
   data: null,
   selectedRequestId: null,
-  statusFilter: "all"
+  statusFilter: "all",
+  timelineExpanded: {},
+  requestLogs: {}
 };
 
 const els = {
@@ -74,6 +76,7 @@ async function load() {
 
 function replaceData(payload) {
   state.data = payload;
+  state.requestLogs = {};
   if (!state.data.requests.some((item) => item.id === state.selectedRequestId)) {
     state.selectedRequestId = state.data.requests[0]?.id || null;
   }
@@ -88,6 +91,63 @@ function render() {
   renderDetail();
   renderOrders();
   renderEvents();
+}
+
+async function renderDetailAsync() {
+  const request = selectedRequest();
+  if (!request) {
+    els.selectedHint.textContent = "";
+    els.requestDetail.className = "detail-empty";
+    els.requestDetail.textContent = "请选择一条采购申请";
+    return;
+  }
+  els.selectedHint.textContent = request.requestNo;
+  els.requestDetail.className = "detail-body";
+  const timelineHtml = await renderTimeline(request);
+  els.requestDetail.innerHTML = `
+    <div class="summary-grid">
+      <div class="summary-item"><span>申请人</span><strong>${request.requester}</strong></div>
+      <div class="summary-item"><span>数量</span><strong>${request.quantity}</strong></div>
+      <div class="summary-item"><span>预算</span><strong>${money(request.budget)}</strong></div>
+      <div class="summary-item"><span>品类</span><strong>${request.category}</strong></div>
+      <div class="summary-item"><span>需用日期</span><strong>${request.neededDate}</strong></div>
+      <div class="summary-item"><span>状态</span><strong>${request.statusLabel}</strong></div>
+    </div>
+    <p>${request.reason}</p>
+    ${renderQuotes(request)}
+    ${renderQuoteForm(request)}
+    ${renderApprovals(request)}
+    ${timelineHtml}
+  `;
+}
+
+function renderDetail() {
+  const request = selectedRequest();
+  if (!request) {
+    els.selectedHint.textContent = "";
+    els.requestDetail.className = "detail-empty";
+    els.requestDetail.textContent = "请选择一条采购申请";
+    return;
+  }
+  els.selectedHint.textContent = request.requestNo;
+  els.requestDetail.className = "detail-body";
+  els.requestDetail.innerHTML = `
+    <div class="summary-grid">
+      <div class="summary-item"><span>申请人</span><strong>${request.requester}</strong></div>
+      <div class="summary-item"><span>数量</span><strong>${request.quantity}</strong></div>
+      <div class="summary-item"><span>预算</span><strong>${money(request.budget)}</strong></div>
+      <div class="summary-item"><span>品类</span><strong>${request.category}</strong></div>
+      <div class="summary-item"><span>需用日期</span><strong>${request.neededDate}</strong></div>
+      <div class="summary-item"><span>状态</span><strong>${request.statusLabel}</strong></div>
+    </div>
+    <p>${request.reason}</p>
+    ${renderQuotes(request)}
+    ${renderQuoteForm(request)}
+    ${renderApprovals(request)}
+    <div class="section-title"><h3>操作日志</h3><span class="muted">加载中...</span></div>
+    <div class="timeline-loading"><div class="empty">正在加载操作日志...</div></div>
+  `;
+  renderDetailAsync();
 }
 
 function renderStatusFilter() {
@@ -148,32 +208,6 @@ function renderRequests() {
 
 function selectedRequest() {
   return state.data.requests.find((request) => request.id === state.selectedRequestId);
-}
-
-function renderDetail() {
-  const request = selectedRequest();
-  if (!request) {
-    els.selectedHint.textContent = "";
-    els.requestDetail.className = "detail-empty";
-    els.requestDetail.textContent = "请选择一条采购申请";
-    return;
-  }
-  els.selectedHint.textContent = request.requestNo;
-  els.requestDetail.className = "detail-body";
-  els.requestDetail.innerHTML = `
-    <div class="summary-grid">
-      <div class="summary-item"><span>申请人</span><strong>${request.requester}</strong></div>
-      <div class="summary-item"><span>数量</span><strong>${request.quantity}</strong></div>
-      <div class="summary-item"><span>预算</span><strong>${money(request.budget)}</strong></div>
-      <div class="summary-item"><span>品类</span><strong>${request.category}</strong></div>
-      <div class="summary-item"><span>需用日期</span><strong>${request.neededDate}</strong></div>
-      <div class="summary-item"><span>状态</span><strong>${request.statusLabel}</strong></div>
-    </div>
-    <p>${request.reason}</p>
-    ${renderQuotes(request)}
-    ${renderQuoteForm(request)}
-    ${renderApprovals(request)}
-  `;
 }
 
 function renderQuotes(request) {
@@ -357,6 +391,137 @@ function renderEvents() {
     .join("");
 }
 
+const ACTION_LABELS = {
+  create_request: "提交申请",
+  add_quote: "提交报价",
+  select_quote: "选定报价",
+  approve_pass: "审批通过",
+  approve_reject: "审批驳回",
+  create_order: "生成采购单",
+  order_created: "采购单生成",
+  receive_goods: "收货登记",
+  order_received: "采购单收货",
+  register_exception: "异常登记",
+  order_exception: "采购单异常"
+};
+
+function actionLabel(actionType) {
+  return ACTION_LABELS[actionType] || actionType || "操作";
+}
+
+function statusBadge(status) {
+  if (!status) return "-";
+  const label = state.data.statusLabels[status] || status;
+  const cls = statusClass[status] || "";
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+function renderTimelineDetails(log) {
+  const parts = [];
+  const details = log.details || {};
+
+  if (log.actionType === "approve_pass" || log.actionType === "approve_reject") {
+    if (details.role) parts.push(`<span>角色：${details.role}</span>`);
+    if (details.note) parts.push(`<span class="timeline-note">审批意见：${details.note}</span>`);
+  } else if (log.actionType === "receive_goods" || log.actionType === "order_received") {
+    if (details.receivedQuantity !== undefined) {
+      parts.push(`<span>收货数量：${details.receivedQuantity} 件</span>`);
+    }
+    if (details.totalReceived !== undefined && details.totalQuantity !== undefined) {
+      parts.push(`<span>累计：${details.totalReceived}/${details.totalQuantity}</span>`);
+    }
+    if (details.note) parts.push(`<span class="timeline-note">备注：${details.note}</span>`);
+  } else if (log.actionType === "register_exception" || log.actionType === "order_exception") {
+    if (details.exceptionType) parts.push(`<span>异常类型：${details.exceptionType}</span>`);
+    if (details.description) parts.push(`<span class="timeline-note">异常说明：${details.description}</span>`);
+    if (details.owner) parts.push(`<span>负责人：${details.owner}</span>`);
+  } else if (log.actionType === "add_quote") {
+    if (details.supplierName) parts.push(`<span>供应商：${details.supplierName}</span>`);
+    if (details.unitPrice !== undefined) parts.push(`<span>单价：${money(details.unitPrice)}</span>`);
+    if (details.leadDays !== undefined) parts.push(`<span>交付：${details.leadDays} 天</span>`);
+  } else if (log.actionType === "select_quote") {
+    if (details.supplierName) parts.push(`<span>选定供应商：${details.supplierName}</span>`);
+    if (details.unitPrice !== undefined) parts.push(`<span>单价：${money(details.unitPrice)}</span>`);
+  } else if (log.actionType === "create_order" || log.actionType === "order_created") {
+    if (details.orderNo) parts.push(`<span>采购单号：${details.orderNo}</span>`);
+    if (details.quantity !== undefined) parts.push(`<span>数量：${details.quantity}</span>`);
+    if (details.totalAmount !== undefined) parts.push(`<span>金额：${money(details.totalAmount)}</span>`);
+  } else if (log.actionType === "create_request") {
+    if (details.itemName) parts.push(`<span>物品：${details.itemName}</span>`);
+    if (details.quantity !== undefined) parts.push(`<span>数量：${details.quantity}</span>`);
+    if (details.budget !== undefined) parts.push(`<span>预算：${money(details.budget)}</span>`);
+  }
+
+  return parts.length ? `<div class="timeline-details">${parts.join("")}</div>` : "";
+}
+
+function renderTimelineItem(log, index, total) {
+  const showStatus = log.fromStatus || log.toStatus;
+  const isLast = index === total - 1;
+  return `
+    <div class="timeline-item ${isLast ? "last" : ""}">
+      <div class="timeline-dot"></div>
+      <div class="timeline-content">
+        <div class="timeline-head">
+          <span class="timeline-action">${actionLabel(log.actionType)}</span>
+          ${log.operator ? `<span class="timeline-operator">操作人：${log.operator}</span>` : ""}
+          <time class="timeline-time">${dateText(log.createdAt)}</time>
+        </div>
+        <div class="timeline-message">${log.message}</div>
+        ${showStatus ? `
+          <div class="timeline-status">
+            ${log.fromStatus ? `<span class="status-label">变更前</span>${statusBadge(log.fromStatus)}` : ""}
+            ${log.fromStatus && log.toStatus ? `<span class="status-arrow">→</span>` : ""}
+            ${log.toStatus ? `<span class="status-label">变更后</span>${statusBadge(log.toStatus)}` : ""}
+          </div>
+        ` : ""}
+        ${renderTimelineDetails(log)}
+      </div>
+    </div>
+  `;
+}
+
+async function loadRequestLogs(requestId) {
+  try {
+    const result = await api(`/api/requests/${requestId}/logs`);
+    state.requestLogs[requestId] = result.logs;
+    return result.logs;
+  } catch (e) {
+    return [];
+  }
+}
+
+async function renderTimeline(request) {
+  const requestId = request.id;
+  let logs = state.requestLogs[requestId];
+  if (!logs) {
+    logs = await loadRequestLogs(requestId);
+  }
+  if (!logs || !logs.length) {
+    return `
+      <div class="section-title"><h3>操作日志</h3></div>
+      <div class="empty">暂无操作记录</div>
+    `;
+  }
+  const expanded = !!state.timelineExpanded[requestId];
+  const DEFAULT_COUNT = 10;
+  const total = logs.length;
+  const displayLogs = expanded ? logs : logs.slice(0, DEFAULT_COUNT);
+  const timelineHtml = displayLogs
+    .map((log, idx) => renderTimelineItem(log, idx, displayLogs.length))
+    .join("");
+  const toggleBtn = total > DEFAULT_COUNT
+    ? `<button class="secondary timeline-toggle" data-request-id="${requestId}" data-action="toggleTimeline">
+        ${expanded ? `收起（共 ${total} 条）` : `展开全部（${DEFAULT_COUNT}/${total}）`}
+      </button>`
+    : "";
+  return `
+    <div class="section-title"><h3>操作日志</h3><span class="muted">共 ${total} 条记录</span></div>
+    <div class="timeline">${timelineHtml}</div>
+    ${toggleBtn}
+  `;
+}
+
 function formPayload(form) {
   const formData = new FormData(form);
   return Object.fromEntries(formData.entries());
@@ -394,17 +559,26 @@ els.requestForm.addEventListener("submit", async (event) => {
 
 els.requestDetail.addEventListener("click", async (event) => {
   const selectButton = event.target.closest("[data-action='selectQuote']");
-  if (!selectButton) return;
-  const request = selectedRequest();
-  try {
-    const data = await api(`/api/requests/${request.id}/select-quote`, {
-      method: "POST",
-      body: JSON.stringify({ quoteId: selectButton.dataset.quoteId })
-    });
-    replaceData(data);
-    toast("已选定报价");
-  } catch (error) {
-    toast(error.message);
+  if (selectButton) {
+    const request = selectedRequest();
+    try {
+      const data = await api(`/api/requests/${request.id}/select-quote`, {
+        method: "POST",
+        body: JSON.stringify({ quoteId: selectButton.dataset.quoteId })
+      });
+      replaceData(data);
+      toast("已选定报价");
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  const toggleBtn = event.target.closest("[data-action='toggleTimeline']");
+  if (toggleBtn) {
+    const requestId = toggleBtn.dataset.requestId;
+    state.timelineExpanded[requestId] = !state.timelineExpanded[requestId];
+    renderDetailAsync();
+    return;
   }
 });
 

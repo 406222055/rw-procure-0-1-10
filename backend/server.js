@@ -85,15 +85,20 @@ function todayStamp() {
   return `${y}${m}${d}`;
 }
 
-function addEvent(store, targetType, targetId, message) {
+function addEvent(store, targetType, targetId, message, extra = {}) {
   store.events.unshift({
     id: nextId(store, "event", "evt"),
     targetType,
     targetId,
     message,
+    operator: extra.operator || null,
+    fromStatus: extra.fromStatus || null,
+    toStatus: extra.toStatus || null,
+    actionType: extra.actionType || null,
+    details: extra.details || null,
     createdAt: new Date().toISOString()
   });
-  store.events = store.events.slice(0, 60);
+  store.events = store.events.slice(0, 200);
 }
 
 function requireFields(payload, fields) {
@@ -153,6 +158,85 @@ function decorateOrder(store, order) {
   };
 }
 
+function decorateEvent(event) {
+  const decorated = {
+    id: event.id,
+    targetType: event.targetType,
+    targetId: event.targetId,
+    message: event.message,
+    operator: event.operator || null,
+    fromStatus: event.fromStatus || null,
+    toStatus: event.toStatus || null,
+    actionType: event.actionType || null,
+    details: event.details || null,
+    createdAt: event.createdAt
+  };
+  if (!decorated.actionType && !decorated.operator && !decorated.fromStatus && !decorated.details) {
+    const msg = event.message || "";
+    if (msg.includes("提交采购申请")) {
+      decorated.actionType = "create_request";
+      const operatorMatch = msg.match(/^(.+?)提交采购申请/);
+      if (operatorMatch) decorated.operator = operatorMatch[1].trim();
+      decorated.toStatus = "quote_pending";
+    } else if (msg.includes("提交报价")) {
+      decorated.actionType = "add_quote";
+      const supplierMatch = msg.match(/^(.+?)为/);
+      if (supplierMatch) decorated.operator = supplierMatch[1].trim();
+    } else if (msg.includes("选定") && msg.includes("报价")) {
+      decorated.actionType = "select_quote";
+      decorated.toStatus = "pending_approval";
+    } else if (msg.includes("通过")) {
+      decorated.actionType = "approve_pass";
+      const roleMatch = msg.match(/^(.+?)通过/);
+      if (roleMatch) decorated.operator = roleMatch[1].trim();
+    } else if (msg.includes("驳回")) {
+      decorated.actionType = "approve_reject";
+      decorated.toStatus = "rejected";
+      const roleMatch = msg.match(/^(.+?)驳回/);
+      if (roleMatch) decorated.operator = roleMatch[1].trim();
+    } else if (msg.includes("已生成") || msg.includes("生成采购单")) {
+      decorated.actionType = "create_order";
+      decorated.toStatus = "ordered";
+    } else if (msg.includes("收货")) {
+      decorated.actionType = "receive_goods";
+      const qtyMatch = msg.match(/收货\s*(\d+)\s*件/);
+      if (qtyMatch) {
+        decorated.details = decorated.details || {};
+        decorated.details.receivedQuantity = Number(qtyMatch[1]);
+      }
+    } else if (msg.includes("异常")) {
+      decorated.actionType = "register_exception";
+      decorated.toStatus = "exception";
+      const typeMatch = msg.match(/异常[：:]\s*(.+)$/);
+      if (typeMatch) {
+        decorated.details = decorated.details || {};
+        decorated.details.exceptionType = typeMatch[1].trim();
+      }
+    }
+  }
+  return decorated;
+}
+
+function buildRequestLogs(store, requestId) {
+  const request = findRequest(store, requestId);
+  if (!request) return [];
+  const orderIds = request.orderId ? [request.orderId] : [];
+  store.orders.forEach((order) => {
+    if (order.requestId === requestId && !orderIds.includes(order.id)) {
+      orderIds.push(order.id);
+    }
+  });
+  const logs = store.events
+    .filter((event) => {
+      if (event.targetType === "request" && event.targetId === requestId) return true;
+      if (event.targetType === "order" && orderIds.includes(event.targetId)) return true;
+      return false;
+    })
+    .map((event) => decorateEvent(event))
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  return logs;
+}
+
 function buildStats(store) {
   const amountByStatus = store.requests.reduce((acc, request) => {
     const selected = store.quotes.find((quote) => quote.id === request.selectedQuoteId);
@@ -180,7 +264,7 @@ function bootstrap(store) {
     suppliers: store.suppliers,
     requests: store.requests.map((request) => decorateRequest(store, request)),
     orders: store.orders.map((order) => decorateOrder(store, order)),
-    events: store.events,
+    events: store.events.map((event) => decorateEvent(event)),
     stats: buildStats(store),
     statusLabels: STATUS_LABELS
   };
@@ -217,10 +301,24 @@ function createOrderIfReady(store, request) {
     updatedAt: new Date().toISOString()
   };
   request.orderId = order.id;
+  const prevStatus = request.status;
   request.status = "ordered";
   request.updatedAt = new Date().toISOString();
   store.orders.unshift(order);
-  addEvent(store, "order", order.id, `采购单 ${order.orderNo} 已生成`);
+  addEvent(store, "order", order.id, `采购单 ${order.orderNo} 已生成`, {
+    operator: null,
+    fromStatus: prevStatus,
+    toStatus: "ordered",
+    actionType: "create_order",
+    details: { orderNo: order.orderNo, supplierId: order.supplierId, totalAmount: order.totalAmount, quantity: order.quantity }
+  });
+  addEvent(store, "request", request.id, `采购申请 ${request.requestNo} 已生成采购单 ${order.orderNo}`, {
+    operator: null,
+    fromStatus: prevStatus,
+    toStatus: "ordered",
+    actionType: "order_created",
+    details: { orderId: order.id, orderNo: order.orderNo }
+  });
   return order;
 }
 
@@ -246,6 +344,19 @@ async function handleApi(req, res, pathname) {
 
   if (req.method === "GET" && pathname === "/api/bootstrap") {
     sendJson(res, 200, bootstrap(store));
+    return;
+  }
+
+  const logsMatch = pathname.match(/^\/api\/requests\/([^/]+)\/logs$/);
+  if (req.method === "GET" && logsMatch) {
+    const requestId = logsMatch[1];
+    const request = findRequest(store, requestId);
+    if (!request) {
+      sendError(res, 404, "采购申请不存在");
+      return;
+    }
+    const logs = buildRequestLogs(store, requestId);
+    sendJson(res, 200, { requestId, logs, total: logs.length });
     return;
   }
 
@@ -279,7 +390,13 @@ async function handleApi(req, res, pathname) {
       return;
     }
     store.requests.unshift(request);
-    addEvent(store, "request", request.id, `${request.requester} 提交采购申请 ${request.requestNo}`);
+    addEvent(store, "request", request.id, `${request.requester} 提交采购申请 ${request.requestNo}`, {
+      operator: request.requester,
+      fromStatus: null,
+      toStatus: "quote_pending",
+      actionType: "create_request",
+      details: { itemName: request.itemName, quantity: request.quantity, budget: request.budget }
+    });
     writeStore(store);
     sendJson(res, 201, bootstrap(store));
     return;
@@ -324,7 +441,13 @@ async function handleApi(req, res, pathname) {
     request.status = "quote_pending";
     request.updatedAt = new Date().toISOString();
     store.quotes.unshift(quote);
-    addEvent(store, "request", request.id, `${supplier.name} 为 ${request.requestNo} 提交报价`);
+    addEvent(store, "request", request.id, `${supplier.name} 为 ${request.requestNo} 提交报价`, {
+      operator: supplier.name,
+      fromStatus: request.status,
+      toStatus: "quote_pending",
+      actionType: "add_quote",
+      details: { supplierId: supplier.id, supplierName: supplier.name, unitPrice: quote.unitPrice, leadDays: quote.leadDays }
+    });
     writeStore(store);
     sendJson(res, 201, bootstrap(store));
     return;
@@ -343,12 +466,19 @@ async function handleApi(req, res, pathname) {
       sendError(res, 400, "报价不存在或不属于该申请");
       return;
     }
+    const prevStatus = request.status;
     request.selectedQuoteId = quote.id;
     request.status = "pending_approval";
     request.updatedAt = new Date().toISOString();
     store.approvals = store.approvals.filter((approval) => approval.requestId !== request.id);
     const supplier = supplierById(store, quote.supplierId);
-    addEvent(store, "request", request.id, `${request.requestNo} 选定 ${supplier.name} 报价，进入审批`);
+    addEvent(store, "request", request.id, `${request.requestNo} 选定 ${supplier.name} 报价，进入审批`, {
+      operator: null,
+      fromStatus: prevStatus,
+      toStatus: "pending_approval",
+      actionType: "select_quote",
+      details: { supplierId: supplier.id, supplierName: supplier.name, quoteId: quote.id, unitPrice: quote.unitPrice }
+    });
     writeStore(store);
     sendJson(res, 200, bootstrap(store));
     return;
@@ -383,12 +513,25 @@ async function handleApi(req, res, pathname) {
       createdAt: new Date().toISOString()
     };
     store.approvals.push(approval);
+    const prevStatus = request.status;
     if (decision === "rejected") {
       request.status = "rejected";
       request.updatedAt = new Date().toISOString();
-      addEvent(store, "request", request.id, `${approval.role} 驳回 ${request.requestNo}`);
+      addEvent(store, "request", request.id, `${approval.role} 驳回 ${request.requestNo}`, {
+        operator: approval.approver,
+        fromStatus: prevStatus,
+        toStatus: "rejected",
+        actionType: "approve_reject",
+        details: { role: approval.role, decision: "rejected", note: approval.note }
+      });
     } else {
-      addEvent(store, "request", request.id, `${approval.role} 通过 ${request.requestNo}`);
+      addEvent(store, "request", request.id, `${approval.role} 通过 ${request.requestNo}`, {
+        operator: approval.approver,
+        fromStatus: prevStatus,
+        toStatus: prevStatus,
+        actionType: "approve_pass",
+        details: { role: approval.role, decision: "approved", note: approval.note }
+      });
       createOrderIfReady(store, request);
     }
     writeStore(store);
@@ -431,13 +574,29 @@ async function handleApi(req, res, pathname) {
       createdAt: new Date().toISOString()
     };
     store.receipts.unshift(receipt);
+    const prevOrderStatus = order.status;
     order.receivedQuantity += quantity;
-    order.status = order.receivedQuantity === order.quantity ? "received" : "partially_received";
+    const newOrderStatus = order.receivedQuantity === order.quantity ? "received" : "partially_received";
+    order.status = newOrderStatus;
     order.updatedAt = new Date().toISOString();
     const request = findRequest(store, order.requestId);
-    request.status = order.status;
+    const prevRequestStatus = request.status;
+    request.status = newOrderStatus;
     request.updatedAt = new Date().toISOString();
-    addEvent(store, "order", order.id, `${order.orderNo} 收货 ${quantity} 件`);
+    addEvent(store, "order", order.id, `${order.orderNo} 收货 ${quantity} 件`, {
+      operator: receipt.inspector,
+      fromStatus: prevOrderStatus,
+      toStatus: newOrderStatus,
+      actionType: "receive_goods",
+      details: { receivedQuantity: quantity, totalReceived: order.receivedQuantity, totalQuantity: order.quantity, note: receipt.note }
+    });
+    addEvent(store, "request", request.id, `采购申请 ${request.requestNo} 关联采购单收货 ${quantity} 件`, {
+      operator: receipt.inspector,
+      fromStatus: prevRequestStatus,
+      toStatus: newOrderStatus,
+      actionType: "order_received",
+      details: { orderId: order.id, orderNo: order.orderNo, receivedQuantity: quantity }
+    });
     writeStore(store);
     sendJson(res, 200, bootstrap(store));
     return;
@@ -466,12 +625,27 @@ async function handleApi(req, res, pathname) {
       createdAt: new Date().toISOString()
     };
     store.exceptions.unshift(exception);
+    const prevOrderStatus = order.status;
     order.status = "exception";
     order.updatedAt = new Date().toISOString();
     const request = findRequest(store, order.requestId);
+    const prevRequestStatus = request.status;
     request.status = "exception";
     request.updatedAt = new Date().toISOString();
-    addEvent(store, "order", order.id, `${order.orderNo} 登记异常：${exception.type}`);
+    addEvent(store, "order", order.id, `${order.orderNo} 登记异常：${exception.type}`, {
+      operator: exception.owner,
+      fromStatus: prevOrderStatus,
+      toStatus: "exception",
+      actionType: "register_exception",
+      details: { exceptionType: exception.type, description: exception.description, owner: exception.owner }
+    });
+    addEvent(store, "request", request.id, `采购申请 ${request.requestNo} 关联采购单登记异常：${exception.type}`, {
+      operator: exception.owner,
+      fromStatus: prevRequestStatus,
+      toStatus: "exception",
+      actionType: "order_exception",
+      details: { orderId: order.id, orderNo: order.orderNo, exceptionType: exception.type }
+    });
     writeStore(store);
     sendJson(res, 201, bootstrap(store));
     return;
