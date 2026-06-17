@@ -390,8 +390,46 @@ function decorateEvent(event, store) {
   return decorated;
 }
 
-function buildLogFromApproval(approval, request) {
+function estimateSelectQuoteAt(request, store) {
+  const approvals = store.approvals
+    .filter((a) => a.requestId === request.id)
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  if (approvals.length > 0) {
+    const firstApproval = approvals[0];
+    const t = new Date(firstApproval.createdAt).getTime() - 60 * 1000;
+    return new Date(t).toISOString();
+  }
+  const quotes = store.quotes
+    .filter((q) => q.requestId === request.id)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  if (quotes.length > 0) {
+    const lastQuote = quotes[0];
+    const t = new Date(lastQuote.createdAt).getTime() + 60 * 1000;
+    return new Date(t).toISOString();
+  }
+  return request.updatedAt;
+}
+
+function isLastApproval(approval, request, store) {
+  const quote = store.quotes.find((q) => q.id === request.selectedQuoteId);
+  const total = quote ? quoteTotal(request, quote) : request.budget;
+  const needsFinance = total >= 5000;
+  if (approval.role === "财务审核") return true;
+  if (approval.role === "部门负责人" && !needsFinance) return true;
+  return false;
+}
+
+function buildLogFromApproval(approval, request, store) {
   const decisionText = approval.decision === "approved" ? "通过" : "驳回";
+  const isLast = approval.decision === "approved" && isLastApproval(approval, request, store);
+  let toStatus;
+  if (approval.decision === "rejected") {
+    toStatus = "rejected";
+  } else if (isLast) {
+    toStatus = "approved";
+  } else {
+    toStatus = "pending_approval";
+  }
   return {
     id: `log-approval-${approval.id}`,
     targetType: "request",
@@ -399,33 +437,36 @@ function buildLogFromApproval(approval, request) {
     message: `${approval.role} ${decisionText} ${request.requestNo}`,
     operator: approval.approver,
     fromStatus: "pending_approval",
-    toStatus: approval.decision === "rejected" ? "rejected" : "pending_approval",
+    toStatus,
     actionType: approval.decision === "approved" ? "approve_pass" : "approve_reject",
     details: {
       role: approval.role,
       decision: approval.decision,
-      note: approval.note
+      note: approval.note,
+      isLastApproval: isLast
     },
     createdAt: approval.createdAt
   };
 }
 
-function buildLogFromReceipt(receipt, order, request) {
-  const newStatus = order.receivedQuantity === order.quantity ? "received" : "partially_received";
+function buildLogFromReceipt(receipt, order, request, cumulativeBefore) {
+  const cumulativeAfter = cumulativeBefore + receipt.quantity;
+  const fromStatus = cumulativeBefore === 0 ? "ordered" : "partially_received";
+  const toStatus = cumulativeAfter === order.quantity ? "received" : "partially_received";
   return {
     id: `log-receipt-${receipt.id}`,
     targetType: "request",
     targetId: request.id,
     message: `${order.orderNo} 收货 ${receipt.quantity} 件`,
     operator: receipt.inspector,
-    fromStatus: order.receivedQuantity - receipt.quantity === 0 ? "ordered" : "partially_received",
-    toStatus: newStatus,
+    fromStatus,
+    toStatus,
     actionType: "receive_goods",
     details: {
       orderId: order.id,
       orderNo: order.orderNo,
       receivedQuantity: receipt.quantity,
-      totalReceived: order.receivedQuantity,
+      totalReceived: cumulativeAfter,
       totalQuantity: order.quantity,
       note: receipt.note
     },
@@ -433,14 +474,14 @@ function buildLogFromReceipt(receipt, order, request) {
   };
 }
 
-function buildLogFromException(exception, order, request) {
+function buildLogFromException(exception, order, request, statusBefore) {
   return {
     id: `log-exception-${exception.id}`,
     targetType: "request",
     targetId: request.id,
     message: `${order.orderNo} 登记异常：${exception.type}`,
     operator: exception.owner,
-    fromStatus: order.status,
+    fromStatus: statusBefore,
     toStatus: "exception",
     actionType: "register_exception",
     details: {
@@ -501,7 +542,7 @@ function buildLogFromOrderCreate(order, request) {
     targetId: request.id,
     message: `采购申请 ${request.requestNo} 已生成采购单 ${order.orderNo}`,
     operator: null,
-    fromStatus: "pending_approval",
+    fromStatus: "approved",
     toStatus: "ordered",
     actionType: "order_created",
     details: {
@@ -533,8 +574,17 @@ function buildLogFromSelectQuote(request, store) {
       quoteId: quote.id,
       unitPrice: quote.unitPrice
     },
-    createdAt: request.updatedAt
+    createdAt: estimateSelectQuoteAt(request, store)
   };
+}
+
+function normalizeActionType(actionType, targetType) {
+  const map = {
+    create_order: "order_created",
+    order_received: "receive_goods",
+    order_exception: "register_exception"
+  };
+  return map[actionType] || actionType;
 }
 
 function buildRequestLogs(store, requestId) {
@@ -546,7 +596,8 @@ function buildRequestLogs(store, requestId) {
 
   function addLog(log) {
     if (!log) return;
-    const key = `${log.actionType}-${new Date(log.createdAt).getTime()}`;
+    const normType = normalizeActionType(log.actionType, log.targetType);
+    const key = `${normType}-${new Date(log.createdAt).getTime()}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
     allLogs.push(log);
@@ -564,17 +615,42 @@ function buildRequestLogs(store, requestId) {
 
   store.approvals
     .filter((a) => a.requestId === requestId)
-    .forEach((approval) => addLog(buildLogFromApproval(approval, request)));
+    .forEach((approval) => addLog(buildLogFromApproval(approval, request, store)));
 
   const orders = store.orders.filter((o) => o.requestId === requestId);
   orders.forEach((order) => {
     addLog(buildLogFromOrderCreate(order, request));
-    store.receipts
+
+    const receipts = store.receipts
       .filter((r) => r.orderId === order.id)
-      .forEach((receipt) => addLog(buildLogFromReceipt(receipt, order, request)));
-    store.exceptions
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    let cumulativeQty = 0;
+    receipts.forEach((receipt) => {
+      addLog(buildLogFromReceipt(receipt, order, request, cumulativeQty));
+      cumulativeQty += receipt.quantity;
+    });
+
+    const exceptions = store.exceptions
       .filter((e) => e.orderId === order.id)
-      .forEach((exception) => addLog(buildLogFromException(exception, order, request)));
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    exceptions.forEach((exception) => {
+      let statusBefore = "ordered";
+      const totalReceivedBefore = receipts
+        .filter((r) => new Date(r.createdAt) < new Date(exception.createdAt))
+        .reduce((sum, r) => sum + r.quantity, 0);
+      if (totalReceivedBefore > 0 && totalReceivedBefore < order.quantity) {
+        statusBefore = "partially_received";
+      } else if (totalReceivedBefore === order.quantity) {
+        statusBefore = "received";
+      }
+      const priorException = exceptions.some(
+        (e) => new Date(e.createdAt) < new Date(exception.createdAt)
+      );
+      if (priorException) statusBefore = "exception";
+      addLog(buildLogFromException(exception, order, request, statusBefore));
+    });
   });
 
   const orderIds = orders.map((o) => o.id);
@@ -586,7 +662,8 @@ function buildRequestLogs(store, requestId) {
     })
     .forEach((event) => {
       const decorated = decorateEvent(event, store);
-      const key = `${decorated.actionType}-${new Date(decorated.createdAt).getTime()}`;
+      const normType = normalizeActionType(decorated.actionType, decorated.targetType);
+      const key = `${normType}-${new Date(decorated.createdAt).getTime()}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
         allLogs.push(decorated);
