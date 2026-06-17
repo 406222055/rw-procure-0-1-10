@@ -391,6 +391,7 @@ function decorateEvent(event, store) {
 }
 
 function estimateSelectQuoteAt(request, store) {
+  if (request.selectedAt) return request.selectedAt;
   const approvals = store.approvals
     .filter((a) => a.requestId === request.id)
     .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -904,9 +905,11 @@ async function handleApi(req, res, pathname) {
       return;
     }
     const prevStatus = request.status;
+    const now = new Date().toISOString();
     request.selectedQuoteId = quote.id;
+    request.selectedAt = now;
     request.status = "pending_approval";
-    request.updatedAt = new Date().toISOString();
+    request.updatedAt = now;
     store.approvals = store.approvals.filter((approval) => approval.requestId !== request.id);
     const supplier = supplierById(store, quote.supplierId);
     addEvent(store, "request", request.id, `${request.requestNo} 选定 ${supplier.name} 报价，进入审批`, {

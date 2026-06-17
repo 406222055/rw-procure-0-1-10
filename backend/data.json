@@ -48,6 +48,7 @@
       "reason": "现有扫码设备老化，月底盘点前需要补齐。",
       "status": "partially_received",
       "selectedQuoteId": "quo-002",
+      "selectedAt": "2026-06-17T10:15:00.000Z",
       "orderId": "po-001",
       "createdAt": "2026-06-17T09:10:00.000Z",
       "updatedAt": "2026-06-17T04:44:39.092Z"
@@ -65,6 +66,7 @@
       "reason": "夏季配送量上升，现有周转箱不足。",
       "status": "pending_approval",
       "selectedQuoteId": "quo-003",
+      "selectedAt": "2026-06-17T11:18:00.000Z",
       "orderId": null,
       "createdAt": "2026-06-17T08:30:00.000Z",
       "updatedAt": "2026-06-17T11:20:00.000Z"

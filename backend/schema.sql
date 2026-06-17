@@ -22,6 +22,7 @@ CREATE TABLE purchase_requests (
   reason TEXT NOT NULL,
   status VARCHAR(30) NOT NULL,
   selected_quote_id VARCHAR(32),
+  selected_at TIMESTAMP,
   order_id VARCHAR(32),
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
